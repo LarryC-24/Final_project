@@ -1,0 +1,263 @@
+---
+title: "Final Project"
+format: 
+  html:
+    embed-resources: true
+---
+
+```{r}
+library(tidyverse)
+library(parallel)
+```
+### Data Cleaning
+This analysis is interested in how donation revenue changed before and after the start of the COVID-19 pandemic for different types of donors and different types of non-profit organizations based on their activity.
+
+```{r}
+data <- read.csv("nonprofit-survey-spring-2021-puf.csv")
+
+clean_data <- data |> 
+  # columns of interest: activity type, revenue by donor type (2019 & 2021)
+  # used weights of only completed surveys
+  select(weight_complete_only, 
+         starts_with("NTEE_"),
+         matches("FINANCES_[13]_[146]")) |> 
+  # set -99 values to 0 
+  mutate(across(!weight_complete_only, ~ ifelse(. == -99, 0, .))) |> 
+  # remove rows with no revenue from types of interest and incomplete surveys
+  filter(if_any(Finances_1_1_1:Finances_3_6_1, ~ !is.na(.) & . != 0),
+         weight_complete_only != 0) |> 
+  # weight revenues
+  mutate(across(Finances_1_1_1:Finances_3_6_1, ~ .x * weight_complete_only)) |>
+  select(!weight_complete_only) |> 
+  rename(GovRev2019 = Finances_1_1_1,
+         IndRev2019 = Finances_1_4_1,
+         CorpRev2019 = Finances_1_6_1,
+         GovRev2021 = Finances_3_1_1,
+         IndRev2021 = Finances_3_4_1,
+         CorpRev2021 = Finances_3_6_1) |> 
+  # calculate difference in revenue of each type for each org
+  mutate(GovDiff = GovRev2021 - GovRev2019,
+         IndDiff = IndRev2021 - IndRev2019,
+         CorpDiff = CorpRev2021 - CorpRev2019,
+         aGovDiff = abs(GovDiff),
+         aIndDiff = abs(IndDiff),
+         aCorpDiff = abs(CorpDiff))
+```
+
+### Type of organizations with greatest changes in donations
+```{r}
+# function finding org types with highest change by donor type
+highest_changes <- function(donor_type_aDiff) {
+  changes_top_50 <- clean_data |> 
+    select(starts_with("NTEE_"), {{ donor_type_aDiff }}) |> 
+    arrange(-{{ donor_type_aDiff }}) |> 
+    head(50) |> 
+    summarise(across(starts_with("NTEE_"), sum)) |> 
+    pivot_longer(everything(), names_to = "type", values_to = "count") |> 
+    arrange(-count)
+  return(head(changes_top_50, 3))
+}
+```
+
+```{r}
+# showing results for each donor type
+data.frame(
+  gov_highest_change = highest_changes(aGovDiff),
+  ind_highest_change = highest_changes(aIndDiff),
+  corp_highest_change = highest_changes(aCorpDiff)
+)
+```
+
+For all three donor categories, NTEE_2, NTEE_15, and NTEE_16 organizations have the highest changes in donations. They may not be changes in the same direction for each organization or donor type.
+
+### Average changes
+```{r}
+chosen_types <- c("NTEE_2", "NTEE_15", "NTEE_16")
+# function calculating mean difference for each org type given donor type
+mean_diffs <- function(donor_type_Diff) {
+  type_changes <- clean_data |> 
+  select(c(chosen_types, {{ donor_type_Diff }})) |> 
+  filter(if_any(chosen_types, ~ . != 0))
+  
+  diffs = c()
+  # calculating mean difference in donations for each org type
+  for (type in chosen_types) {
+    one_diff <- type_changes |> 
+      select(.data[[type]], {{ donor_type_Diff }}) |> 
+      filter(.data[[type]] == 1) |> 
+      summarise(meanDiff = mean({{ donor_type_Diff }}))
+    diffs = c(diffs, as.numeric(one_diff))
+  }
+  return(diffs)
+}
+```
+
+```{r}
+mean_diff_df <- data.frame(
+  org_type = chosen_types,
+  gov_mean_diffs = mean_diffs(GovDiff),
+  ind_mean_diffs = mean_diffs(IndDiff),
+  corp_mean_diffs = mean_diffs(CorpDiff)
+)
+mean_diff_df
+```
+The donations decrease for all donor and organization types.
+
+### Graphing average changes
+
+```{r}
+# calculating mean donations in a year for each org type given donor type
+mean_init <- function(donor_type_init) {
+  type_changes <- clean_data |> 
+  select(c(chosen_types, {{ donor_type_init }})) |> 
+  filter(if_any(chosen_types, ~ . != 0))
+  
+  inits = c()
+  # calculating mean difference in donations for each org type
+  for (type in chosen_types) {
+    one_diff <- type_changes |> 
+      select(.data[[type]], {{ donor_type_init }}) |> 
+      filter(.data[[type]] == 1) |> 
+      summarise(meanDiff = mean({{ donor_type_init }}))
+    inits = c(inits, as.numeric(one_diff))
+  }
+  return(inits)
+}
+```
+```{r}
+# tidying data
+mean_years_df <- data.frame(
+  org_type = chosen_types,
+  gov_mean_2019 = mean_init(GovRev2019),
+  ind_mean_2019 = mean_init(IndRev2019),
+  corp_mean_2019 = mean_init(CorpRev2019),
+  gov_mean_2021 = mean_init(GovRev2021),
+  ind_mean_2021 = mean_init(IndRev2021),
+  corp_mean_2021 = mean_init(CorpRev2021)
+)
+# plotting donations by year, organization type, donor type
+mean_years_df <- mean_years_df |> 
+  pivot_longer(!org_type) |> 
+  mutate(year = if_else(str_detect(name, "2019"), "2019", "2021"),
+         donor = case_when(
+           str_detect(name, "gov") ~ "Gov.",
+           str_detect(name, "ind") ~ "Ind.",
+           str_detect(name, "corp") ~ "Corp."),
+         org_type = case_when(
+           str_detect(org_type, "NTEE_2") ~ "Education",
+           str_detect(org_type, "NTEE_15") ~ "Youth Development",
+           str_detect(org_type, "NTEE_16") ~ "Human Services"),
+         mean = value
+         ) |> 
+  select(!c(name, value))
+```
+
+```{r}
+ggplot(mean_years_df, aes(fill = year, y = mean, x = donor)) +
+  geom_bar(position = "dodge", stat = "identity") +
+  facet_wrap(~org_type) +
+  labs(y = "Mean Donation Amount ($)",
+       x = "Donor Type",
+       title = "Mean Donations by Donor and Organization Type",
+       fill = "Year") +
+  theme_minimal()
+```
+
+
+### Bootstrapping a Confidence Interval
+
+```{r}
+# resampling function
+resample_diffs <- function(donor_type_Diff) {
+  type_changes <- clean_data |> 
+  select(c(chosen_types, !!sym(donor_type_Diff))) |> 
+  filter(if_any(chosen_types, ~ . != 0))
+  
+  resampled <- type_changes[sample(1:nrow(type_changes), replace = TRUE), ]
+  
+  diffs = c()
+  # calculating mean difference in donations for each org type
+  for (type in chosen_types) {
+    one_diff <- resampled |> 
+      select(.data[[type]], !!sym(donor_type_Diff)) |> 
+      filter(.data[[type]] == 1) |> 
+      summarise(meanDiff = mean(!!sym(donor_type_Diff)))
+    diffs = c(diffs, as.numeric(one_diff))
+  }
+  return(diffs)
+}
+
+
+sim <- function(i) {
+  typeDiffs = c("GovDiff", "IndDiff", "CorpDiff")
+  results = c()
+  for (type in typeDiffs) {
+    results = c(results, resample_diffs(type))
+  }
+  return(results)
+}
+```
+
+```{r}
+#| output: false
+# bootstrap with parallel processing
+cl <- makeCluster(4)
+clusterEvalQ(cl, library(tidyverse))
+clusterExport(cl, varlist = c("clean_data", "chosen_types", "resample_diffs"))
+boot_results <- parSapply(cl, 1:1000, sim)
+stopCluster(cl)
+```
+
+```{r}
+# combining CI with mean estimates
+boot_CI <- as.data.frame(t(apply(boot_results, 1, quantile, probs = c(0.025, 0.975))))
+boot_CI <- boot_CI[c(1, 4, 7, 2, 5, 8, 3, 6, 9), ]
+names(boot_CI) <- c("lower", "upper")
+
+mean_est_df <- mean_diff_df |> 
+  pivot_longer(!org_type) |> 
+  mutate(donor = case_when(
+           str_detect(name, "gov") ~ "Gov.",
+           str_detect(name, "ind") ~ "Ind.",
+           str_detect(name, "corp") ~ "Corp."),
+         org_type = case_when(
+           str_detect(org_type, "NTEE_2") ~ "Education",
+           str_detect(org_type, "NTEE_15") ~ "Youth Development",
+           str_detect(org_type, "NTEE_16") ~ "Human Services"),
+         diff = value
+         ) |> 
+  select(!c(name, value))
+boot_CI_est <- cbind(mean_est_df, boot_CI)
+```
+
+```{r}
+# plotting confidence intervals
+ggplot(boot_CI_est, aes(color = org_type, y = diff, x = donor)) +
+  geom_hline(yintercept = 0, linetype = "dashed") +
+  geom_pointrange(aes(ymin = lower, ymax = upper),
+                  position = position_dodge(width = 0.5)) +
+  labs(
+    title = "Mean Difference and Bootstrapped 95% Confidence Intervals",
+    x = "Donor Type",
+    y = "Difference of Mean Donations Pre- and Post_COVID",
+    color = "Organization Type"
+  ) +
+  theme_minimal()
+```
+
+```{r}
+# plot showing overlap with 0 (not significant differences)
+ggplot(boot_CI_est, aes(color = org_type, y = diff, x = donor)) +
+  geom_hline(yintercept = 0, linetype = "dashed") +
+  geom_pointrange(aes(ymin = lower, ymax = upper),
+                  position = position_dodge(width = 0.5)) +
+  labs(
+    title = "Mean Difference and Bootstrapped 95% Confidence Intervals",
+    x = "Donor Type",
+    y = "Difference of Mean Donations Pre- and Post_COVID",
+    color = "Organization Type"
+  ) +
+  coord_cartesian(ylim = c(-300000, 5000)) +
+  theme_minimal()
+```
+
